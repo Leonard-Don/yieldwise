@@ -125,3 +125,12 @@ export function prunedFilters(filters) {
 export function resolveDefaultFilters() {
   return { ...defaultFiltersFor(PRIMARY_MODE_ID) };
 }
+
+export function opportunityParams(state, modeId = state.mode) {
+  const params = filtersToApiParams(state.filters?.[modeId] ?? resolveDefaultFilters());
+  const budget = Number(state.userPrefs?.budget_max_wan);
+  if (Number.isFinite(budget) && budget > 0) {
+    params.max_budget = Math.min(params.max_budget ?? budget, budget);
+  }
+  return params;
+}

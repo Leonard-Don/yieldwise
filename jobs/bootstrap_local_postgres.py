@@ -5,10 +5,13 @@ import json
 import sys
 from pathlib import Path
 
+from fastapi.encoders import jsonable_encoder
+
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from api.persistence import close_postgres_pool
 from api.service import bootstrap_local_database
 
 
@@ -21,14 +24,17 @@ def main() -> None:
     parser.add_argument("--no-apply-schema", action="store_true", help="Skip applying db/schema.sql before the bootstrap.")
     args = parser.parse_args()
 
-    result = bootstrap_local_database(
-        reference_run_id=args.reference_run_id,
-        import_run_id=args.import_run_id,
-        geo_run_id=args.geo_run_id,
-        apply_schema=not args.no_apply_schema,
-        refresh_metrics=not args.no_refresh_metrics,
-    )
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    try:
+        result = bootstrap_local_database(
+            reference_run_id=args.reference_run_id,
+            import_run_id=args.import_run_id,
+            geo_run_id=args.geo_run_id,
+            apply_schema=not args.no_apply_schema,
+            refresh_metrics=not args.no_refresh_metrics,
+        )
+    finally:
+        close_postgres_pool()
+    print(json.dumps(jsonable_encoder(result), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

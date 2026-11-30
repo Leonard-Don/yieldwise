@@ -135,8 +135,8 @@ def test_reference_catalog_upsert_persists_both_community_datums() -> None:
 
     assert "centroid_gcj02" in sql
     assert "centroid_wgs84" in sql
-    assert params[4:8] == (121.5, 31.2, 121.5, 31.2)
-    assert params[8:12] == (*expected_wgs, *expected_wgs)
+    assert params[4:6] == (121.5, 31.2)
+    assert params[6:8] == expected_wgs
 
 
 def test_reference_catalog_upsert_persists_both_building_datums() -> None:
@@ -161,5 +161,5 @@ def test_reference_catalog_upsert_persists_both_building_datums() -> None:
 
     assert "geom_gcj02" in sql
     assert "geom_wgs84" in sql
-    assert params[5:9] == (*expected_gcj, *expected_gcj)
-    assert params[9:13] == (121.4954, 31.1983, 121.4954, 31.1983)
+    assert params[5:7] == expected_gcj
+    assert params[7:9] == (121.4954, 31.1983)

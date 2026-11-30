@@ -9,11 +9,16 @@ metrics jobs and computes the next-step workflow hint.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
+
+from ..persistence import persist_import_run_to_postgres, postgres_dsn
+
+logger = logging.getLogger(__name__)
 
 
 def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
@@ -22,6 +27,7 @@ def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
     from ..service import (
         BROWSER_CAPTURE_INPUT_FIELDS,
         ROOT_DIR,
+        clear_runtime_caches,
         import_manifest_path_for_run,
         read_csv_rows,
         read_json_file,
@@ -202,9 +208,27 @@ def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
         stderr = (exc.stderr or exc.stdout or "").strip()
         raise ValueError(f"公开页面采样导入失败: {stderr or exc}") from exc
     import_result = json.loads(import_completed.stdout.strip() or "{}")
+    clear_runtime_caches()
+
+    database_sync: dict[str, Any] = {"status": "skipped", "message": "未配置 PostgreSQL。"}
+    dsn = postgres_dsn()
+    if dsn:
+        try:
+            summary = persist_import_run_to_postgres(import_result["run_id"], dsn=dsn)
+            database_sync = {
+                "status": "completed",
+                "saleUpserts": summary["saleUpserts"],
+                "rentUpserts": summary["rentUpserts"],
+            }
+        except Exception:
+            logger.exception("Failed to sync staged browser capture %s", capture_run_id)
+            database_sync = {"status": "failed", "message": "同步失败，可按导入批次重试。"}
+        finally:
+            clear_runtime_caches()
 
     refresh_metrics = bool(payload.get("refresh_metrics", True))
     metrics_result: dict[str, Any] | None = None
+    metrics_status = "skipped"
     if refresh_metrics:
         try:
             metrics_result = refresh_metrics_snapshot(
@@ -212,8 +236,10 @@ def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
                 batch_name=metrics_batch_name,
                 trigger_source="browser-sampling",
             ).get("metricsRun")
-        except Exception as exc:  # pragma: no cover - surfaced via API
-            raise ValueError(f"指标快照刷新失败: {exc}") from exc
+            metrics_status = "completed"
+        except Exception:
+            logger.exception("Failed to refresh metrics for browser capture %s", capture_run_id)
+            metrics_status = "failed"
 
     manifest = {
         "run_id": capture_run_id,
@@ -243,7 +269,9 @@ def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
         },
         "attention": attention_items[:10],
         "import_result": import_result,
+        "database_sync": database_sync,
         "metrics_result": metrics_result,
+        "metrics_status": metrics_status,
     }
     write_json_file(capture_run_dir / "manifest.json", manifest)
     supersede_browser_capture_review_items(
@@ -382,7 +410,9 @@ def submit_browser_sampling_capture(payload: dict[str, Any]) -> dict[str, Any]:
         "baseImportRunId": latest_run.get("runId"),
         "importRunId": import_result.get("run_id"),
         "importOutputDir": import_result.get("output_dir"),
+        "databaseSync": database_sync,
         "metricsRun": metrics_result,
+        "metricsStatus": metrics_status,
         "summary": manifest["summary"],
         "attention": manifest["attention"],
         "reviewSummary": review_summary,

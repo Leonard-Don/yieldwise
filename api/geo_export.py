@@ -414,6 +414,28 @@ def build_building_geojson(
     return {"type": "FeatureCollection", "name": "YieldwiseBuildings", "features": features}
 
 
+def build_building_kml(**filters: Any) -> str:
+    placemarks = []
+    for feature in build_building_geojson(**filters)["features"]:
+        properties = feature["properties"]
+        coordinates = " ".join(f"{lon},{lat},0" for lon, lat in feature_ring(feature))
+        name = escape_xml(str(properties["name"]))
+        source = escape_xml(str(properties["geometry_source"]))
+        placemarks.append(
+            f"<Placemark><name>{name}</name><description>{source}</description>"
+            "<Polygon><outerBoundaryIs><LinearRing>"
+            f"<coordinates>{coordinates}</coordinates>"
+            "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<kml xmlns="http://www.opengis.net/kml/2.2">'
+        "<Document><name>YieldwiseBuildings</name>"
+        + "".join(placemarks)
+        + "</Document></kml>"
+    )
+
+
 def build_kml(
     *,
     district: str | None = None,

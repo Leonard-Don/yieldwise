@@ -1233,7 +1233,8 @@ async function runExportAction(
   filename,
   fallbackBuilder,
   mimeType,
-  queryString = buildExportQuery()
+  queryString = buildExportQuery(),
+  geometryLevel = null
 ) {
   if (!button) {
     return;
@@ -1248,7 +1249,8 @@ async function runExportAction(
   state.opsMessageContext = "global";
   renderGlobalFeedback();
   try {
-    const mode = await exportWithFallback(endpoint, filename, fallbackBuilder, mimeType, queryString);
+    const mode = await exportWithFallback(endpoint, filename, fallbackBuilder, mimeType, queryString, geometryLevel);
+    if (!mode) return;
     state.opsMessage = `${successLabel}${mode === "fallback" ? "（本地兜底）" : ""}`;
     state.opsMessageTone = mode === "fallback" ? "info" : "success";
     state.opsMessageContext = "global";
@@ -1308,29 +1310,8 @@ function attachEvents() {
     });
   });
 
-  exportKmlButton.addEventListener("click", async () => {
-    await runExportAction(
-      exportKmlButton,
-      "导出中…",
-      "KML 已导出",
-      "/api/export/kml",
-      "yieldwise.kml",
-      buildKml,
-      "application/vnd.google-earth.kml+xml"
-    );
-  });
-
-  exportGeoJsonButton.addEventListener("click", async () => {
-    await runExportAction(
-      exportGeoJsonButton,
-      "导出中…",
-      "GeoJSON 已导出",
-      "/api/export/geojson",
-      "yieldwise.geojson",
-      buildGeoJson,
-      "application/geo+json"
-    );
-  });
+  exportKmlButton.addEventListener("click", () => exportMapGeometry(exportKmlButton, "kml"));
+  exportGeoJsonButton.addEventListener("click", () => exportMapGeometry(exportGeoJsonButton, "geojson"));
 
   exportFloorWatchlistKmlButton.addEventListener("click", async () => {
     await runExportAction(
@@ -1341,7 +1322,8 @@ function attachEvents() {
       buildFloorWatchlistExportFilename("kml"),
       buildFloorWatchlistKml,
       "application/vnd.google-earth.kml+xml",
-      buildFloorWatchlistExportQuery()
+      buildFloorWatchlistExportQuery(),
+      "floor"
     );
   });
 
@@ -1354,7 +1336,8 @@ function attachEvents() {
       buildFloorWatchlistExportFilename("geojson"),
       buildFloorWatchlistGeoJson,
       "application/geo+json",
-      buildFloorWatchlistExportQuery()
+      buildFloorWatchlistExportQuery(),
+      "floor"
     );
   });
 
@@ -7595,6 +7578,7 @@ function renderOperations() {
                                 ? `原文待处理 ${run.attentionCount} 条已闭环`
                               : `已并入 ${escapeHtml(run.importRunId ?? "最新导入批次")} · 指标 ${escapeHtml(run.metricsRunId ?? "待刷新")}`
                           }</small>
+                          ${renderCapturePersistence(run)}
                         </article>
                       `
                     )
@@ -7627,6 +7611,7 @@ function renderOperations() {
                                 ? `原文待处理 ${run.attentionCount} 条已闭环`
                               : `导入 ${escapeHtml(run.importRunId ?? "最新")} · 指标 ${escapeHtml(run.metricsRunId ?? "最新")}`
                           }</small>
+                          ${renderCapturePersistence(run)}
                         </article>
                       `
                     )
@@ -8884,6 +8869,54 @@ function getGeoWorkOrderItems(limit = null) {
 }
 
 
+function renderCapturePersistence(run) {
+  const sync = run.databaseSync;
+  const databaseStatus = {
+    completed: `已同步（售 ${Number(sync?.saleUpserts ?? 0)}／租 ${Number(sync?.rentUpserts ?? 0)}）`,
+    failed: "同步失败，可按导入批次重试",
+    skipped: "未配置 PostgreSQL",
+  }[sync?.status] ?? "同步状态未记录";
+  const metricsStatus = { completed: "指标快照已生成", failed: "指标快照刷新失败", skipped: "未请求刷新指标" }[run.metricsStatus];
+  if (!run.importRunId && !sync) return "";
+  return `<p>本地样本已写入 · ${databaseStatus}${metricsStatus ? ` · ${metricsStatus}` : ""}</p>`;
+}
+
+function exportMapGeometry(button, format) {
+  const level = state.granularity;
+  const isKml = format === "kml";
+  const mimeType = isKml ? "application/vnd.google-earth.kml+xml" : "application/geo+json";
+  const sources = {
+    community: [`/api/export/${format}`, isKml ? buildKml : buildGeoJson, buildExportQuery],
+    building: [isKml ? "/api/export/buildings.kml" : "/api/geo-assets/buildings", () => buildFallbackBuildingExport(format), buildExportQuery],
+    floor: [`/api/export/floor-watchlist.${format}`, isKml ? buildFloorWatchlistKml : buildFloorWatchlistGeoJson, buildFloorWatchlistExportQuery]
+  };
+  const [endpoint, fallback, query] = sources[level];
+  return runExportAction(
+    button, "准备预览…", isKml ? "KML 已导出" : "GeoJSON 已导出",
+    endpoint, `yieldwise-${level}.${format}`, fallback, mimeType, query(), level
+  );
+}
+
+function buildFallbackBuildingExport(format) {
+  const features = getVisibleBuildingItems().map(({ community, building }) => ({
+    type: "Feature",
+    properties: {
+      name: `${community.name} · ${building.name}`,
+      community_id: community.id,
+      building_id: building.id
+    },
+    geometry: { type: "Polygon", coordinates: [resolveBuildingGeometry(community, building).lonLatPath] }
+  }));
+  if (format === "geojson") return JSON.stringify({ type: "FeatureCollection", features });
+  const placemarks = features.map(({ properties, geometry }) => {
+    const coordinates = geometry.coordinates[0].map(([lon, lat]) => `${lon},${lat},0`).join(" ");
+    return `<Placemark><name>${escapeXml(properties.name)}</name><Polygon><outerBoundaryIs><LinearRing>
+      <coordinates>${coordinates}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2">
+    <Document><name>YieldwiseBuildings</name>${placemarks.join("")}</Document></kml>`;
+}
+
 function buildGeoJson() {
   const features = getFilteredCommunities().map((community) => ({
     type: "Feature",
@@ -8895,7 +8928,7 @@ function buildGeoJson() {
       yield_pct: community.yield,
       opportunity_score: community.score,
       sample_size: community.sample,
-      granularity: state.granularity
+      granularity: "community"
     },
     geometry: {
       type: "Point",
@@ -9525,19 +9558,35 @@ function buildGeoWorkOrderExportFilename(extension) {
   return `shanghai-geo-work-orders-${currentSlug}${statusSlug}${assigneeSlug}.${extension}`;
 }
 
-async function exportWithFallback(endpoint, filename, fallbackBuilder, mimeType, queryString = buildExportQuery()) {
+async function exportWithFallback(endpoint, filename, fallbackBuilder, mimeType, queryString = buildExportQuery(), geometryLevel) {
+  let blob;
+  let mode = "server";
   try {
     const response = await fetch(`${endpoint}?${queryString}`);
     if (!response.ok) {
       throw new Error(`Export failed with ${response.status}`);
     }
-    const blob = await response.blob();
-    downloadBlob(filename, blob);
-    return "server";
+    blob = await response.blob();
   } catch (error) {
-    downloadFile(filename, fallbackBuilder(), mimeType);
-    return "fallback";
+    if (!fallbackBuilder) throw error;
+    blob = new Blob([fallbackBuilder()], { type: mimeType });
+    mode = "fallback";
   }
+  if (geometryLevel) {
+    const content = await blob.text();
+    let count;
+    if (mimeType === "application/geo+json") {
+      count = JSON.parse(content).features.length;
+    } else {
+      const document = new DOMParser().parseFromString(content, "application/xml");
+      if (document.querySelector("parsererror")) throw new Error("KML 内容无效。");
+      count = document.getElementsByTagNameNS("*", "Placemark").length;
+    }
+    const source = mode === "fallback" ? "（本地兜底）" : "";
+    if (!window.confirm(`导出预览 · ${granularityLabel(geometryLevel)} · ${count} 个要素${source}。确认下载？`)) return null;
+  }
+  downloadBlob(filename, blob);
+  return mode;
 }
 
 
@@ -9558,11 +9607,6 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
-}
-
-function downloadFile(filename, content, mimeType = "text/plain;charset=utf-8") {
-  const blob = new Blob([content], { type: mimeType });
-  downloadBlob(filename, blob);
 }
 
 function downloadBlob(filename, blob) {

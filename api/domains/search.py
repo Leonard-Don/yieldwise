@@ -11,9 +11,9 @@ from . import search_scoring
 router = APIRouter(tags=["search"])
 
 
-def _flatten_index() -> list[dict[str, Any]]:
+def _flatten_index(max_budget: float = 10000) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    districts = list_districts(district="all", min_yield=0, max_budget=10000, min_samples=0)
+    districts = list_districts(district="all", min_yield=0, max_budget=max_budget, min_samples=0)
     for d in districts:
         out.append(
             {
@@ -48,10 +48,11 @@ def _flatten_index() -> list[dict[str, Any]]:
 def search(
     q: str = Query(default="", min_length=0, max_length=100),
     limit: int = Query(default=10, ge=1, le=50),
+    max_budget: float = Query(default=10000, gt=0),
 ) -> dict[str, Any]:
     if not q.strip():
         return {"items": []}
-    hits = search_scoring.rank_hits(_flatten_index(), q, limit)
+    hits = search_scoring.rank_hits(_flatten_index(max_budget), q, limit)
     items = [
         SearchHit.model_validate(
             {

@@ -80,12 +80,7 @@ export const api = {
   districtsAll: () => getJSON("/api/v2/map/districts"),
   runtimeConfig: () => getJSON("/api/runtime-config"),
   cityConfig: () => getJSON("/api/v2/config/city"),
-  search: (q, limit = 10) => {
-    const params = new URLSearchParams();
-    params.set("q", q);
-    params.set("limit", String(limit));
-    return getJSONFresh(`/api/v2/search?${params.toString()}`);
-  },
+  search: (q, { max_budget } = {}) => getJSONFresh(`/api/v2/search${buildQuery({ q, max_budget })}`),
   userPrefs: {
     get: () => getJSONFresh("/api/v2/user/prefs"),
     patch: (payload) => patchJSON("/api/v2/user/prefs", payload),

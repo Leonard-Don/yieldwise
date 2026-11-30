@@ -1,3 +1,4 @@
+import { opportunityParams } from "./modes.js?v=20260519-no-notes";
 import { api } from "./api.js";
 import { clampIndex, debounce, formatHitLabel } from "./search-helpers.js";
 
@@ -76,7 +77,7 @@ export function initSearch({ root, store }) {
     }
     statusEl.textContent = "搜索中…";
     try {
-      const data = await api.search(q);
+      const data = await api.search(q, opportunityParams(store.get()));
       if (myToken !== queryToken) return;
       results = data.items || [];
       activeIndex = 0;
