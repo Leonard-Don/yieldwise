@@ -24,6 +24,13 @@ def test_search_finds_community(client) -> None:
     assert matching
 
 
+def test_search_combines_name_with_budget(client) -> None:
+    assert client.get("/api/v2/search", params={"q": "张江"}).json()["items"]
+    response = client.get("/api/v2/search", params={"q": "张江", "max_budget": 1})
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
+
+
 def test_search_results_have_district_name_for_buildings(client) -> None:
     response = client.get("/api/v2/search?q=zhangjiang-park-b1")
     items = response.json()["items"]

@@ -2,14 +2,20 @@ import { api } from "./api.js";
 import { loadAmap } from "./runtime.js";
 import {
   yieldColorFor,
-  filtersToApiParams,
-  resolveDefaultFilters,
+  opportunityParams,
 } from "./modes.js?v=20260519-no-notes";
 import { getActiveCityConfig } from "./config-bootstrap.js";
 
 export async function initMap({ container, store }) {
   const placeholder = container.querySelector('[data-role="map-placeholder"]');
-  const runtime = await api.runtimeConfig();
+  let runtime;
+  try {
+    runtime = await api.runtimeConfig();
+  } catch (err) {
+    console.error("[atlas:map] runtime configuration failed", err);
+    showError(container, "地图配置加载失败，可先使用右侧榜单筛选，稍后刷新重试。");
+    return null;
+  }
   store.set({ runtime });
 
   if (!runtime.hasAmapKey || !runtime.amapApiKey) {
@@ -236,6 +242,7 @@ function attachOsmFootprintLayer({ map, AMap }) {
 }
 
 function showError(container, message) {
+  container.querySelector('[data-role="map-placeholder"]')?.remove();
   const div = document.createElement("div");
   div.className = "atlas-map-error";
   div.textContent = message;
@@ -275,13 +282,7 @@ async function renderOpportunities({ AMap, map, store, state, opportunitySelecti
   const overlays = [];
   const markerOverlays = [];
   opportunitySelections.clear();
-  const modeId = state.mode;
-  const persisted = state && state.filters ? state.filters[modeId] : null;
-  const filters =
-    persisted && Object.keys(persisted).length > 0
-      ? persisted
-      : resolveDefaultFilters(modeId, (state && state.userPrefs) || null);
-  const params = filtersToApiParams(filters);
+  const params = opportunityParams(state);
 
   let payload;
   try {
@@ -399,13 +400,7 @@ function numericYieldPct(raw) {
 }
 
 function mapKeyFor(state) {
-  const mode = state?.mode || "yield";
-  const filters = (state && state.filters && state.filters[mode]) || {};
-  const prefsKey =
-    state && state.userPrefs && state.userPrefs.updated_at
-      ? state.userPrefs.updated_at
-      : "";
-  return `${mode}|${JSON.stringify(filters)}|${prefsKey}`;
+  return `${state.mode}|${JSON.stringify(opportunityParams(state))}`;
 }
 
 function fitMarkerOverlays(map, markers) {

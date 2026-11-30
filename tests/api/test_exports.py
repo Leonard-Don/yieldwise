@@ -87,5 +87,6 @@ def test_floor_watchlist_uses_light_floor_evidence_path(monkeypatch) -> None:
     assert items[0]["buildingId"] == "building-1"
     assert items[0]["floorNo"] == 8
     assert items[0]["latestYieldPct"] == 4.3
+    assert items[0]["totalPairCount"] == 2
     assert items[0]["yieldDeltaSinceFirst"] == 0.3
     assert items[0]["observedRuns"] == 2

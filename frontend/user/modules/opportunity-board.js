@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { candidateFromItem, isCompared } from "./comparison-helpers.js";
-import { getMode, filtersToApiParams, resolveDefaultFilters } from "./modes.js?v=20260519-no-notes";
+import { getMode, opportunityParams } from "./modes.js?v=20260519-no-notes";
 
 export async function initBoard({ container, store }) {
   const list = container.querySelector('[data-role="board-list"]');
@@ -11,15 +11,14 @@ export async function initBoard({ container, store }) {
   let lastItems = [];
   let lastError = null;
   let lastMode = store.get().mode;
-  let lastFilterKey = filterKeyFor(store.get(), lastMode);
+  let lastFilterKey;
+  let loadToken = 0;
 
   function publishCount(value) {
     const current = store.get().boardCount;
     if (current === value) return;
     store.set({ boardCount: value });
   }
-
-  await loadFor(lastMode, store.get());
 
   store.subscribe(async (state) => {
     const nextFilterKey = filterKeyFor(state, state.mode);
@@ -31,20 +30,19 @@ export async function initBoard({ container, store }) {
     }
     render(state);
   });
+  lastFilterKey = filterKeyFor(store.get(), lastMode);
+  await loadFor(lastMode, store.get());
 
   async function loadFor(modeId, state) {
     const mode = getMode(modeId);
-    const persisted = state && state.filters ? state.filters[modeId] : null;
-    const filters =
-      persisted && Object.keys(persisted).length > 0
-        ? persisted
-        : resolveDefaultFilters(modeId, (state && state.userPrefs) || null);
-    const params = filtersToApiParams(filters);
+    const token = ++loadToken;
     try {
-      const data = await api.opportunities(params);
+      const data = await api.opportunities(opportunityParams(state, modeId));
+      if (token !== loadToken) return;
       lastItems = sortItems(data.items || [], mode.defaultSort);
       lastError = null;
     } catch (err) {
+      if (token !== loadToken) return;
       console.error("[atlas:board] opportunities load failed", err);
       lastItems = [];
       lastError = err;
@@ -219,10 +217,5 @@ function escapeAttr(value) {
 }
 
 function filterKeyFor(state, modeId) {
-  const filters = (state && state.filters && state.filters[modeId]) || {};
-  const prefsKey =
-    state && state.userPrefs && state.userPrefs.updated_at
-      ? state.userPrefs.updated_at
-      : "";
-  return JSON.stringify(filters) + "|" + prefsKey;
+  return JSON.stringify(opportunityParams(state, modeId));
 }

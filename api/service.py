@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .mock_data import ADDRESS_QUEUE, DATA_SOURCES, DISTRICTS, PIPELINE_STEPS, SCHEMAS, SYSTEM_STRATEGY
+from .backstage.evidence import floor_pair_lineage, summarize_pair_lineage
 from .data_quality import attach_quality_to_communities
 from .persistence import postgres_data_snapshot, postgres_runtime_status, query_row, query_rows
 from .reference_catalog import load_reference_catalog
@@ -1091,6 +1092,7 @@ def staged_import_artifacts(run_id: str | None = None) -> dict[str, Any] | None:
 
 def staged_floor_history(building_id: str, floor_no: int) -> dict[str, Any]:
     history_rows: list[dict[str, Any]] = []
+    observations = []
     for run_summary in sorted(list_import_runs(), key=lambda item: comparable_created_at_value(item.get("createdAt"))):
         artifacts = staged_import_artifacts(run_summary["runId"])
         if not artifacts:
@@ -1108,6 +1110,8 @@ def staged_floor_history(building_id: str, floor_no: int) -> dict[str, Any]:
         previous = history_rows[-1] if history_rows else None
         yield_pct = float(evidence.get("yield_pct") or 0)
         pair_count = int(evidence.get("pair_count") or 0)
+        lineage = floor_pair_lineage(artifacts["floorPairs"])
+        observations.append((pair_count, lineage.get((building_id, int(floor_no)), ())))
         sale_median_wan = float(evidence.get("sale_median_wan") or 0)
         rent_median_monthly = float(evidence.get("rent_median_monthly") or 0)
         yield_delta = round(yield_pct - float(previous.get("yieldPct") or 0), 2) if previous else None
@@ -1148,7 +1152,7 @@ def staged_floor_history(building_id: str, floor_no: int) -> dict[str, Any]:
             "firstBatchName": first["batchName"],
             "yieldDeltaSinceFirst": round(latest["yieldPct"] - first["yieldPct"], 2) if len(history_rows) >= 2 else None,
             "avgYieldPct": round(sum(item["yieldPct"] for item in history_rows) / len(history_rows), 2),
-            "totalPairCount": sum(item["pairCount"] for item in history_rows),
+            **summarize_pair_lineage(observations),
         },
     }
 
@@ -1438,7 +1442,16 @@ def db_floor_snapshot_rows() -> list[dict[str, Any]]:
             fs.best_pair_confidence,
             ir.external_run_id AS run_id,
             ir.batch_name,
-            ir.created_at
+            ir.created_at,
+            COALESCE(fs.payload_json->'pair_lineage', (
+                SELECT jsonb_agg(jsonb_build_array(p.sale_source, p.sale_source_listing_id,
+                                                   p.rent_source, p.rent_source_listing_id))
+                FROM floor_evidence_pairs p
+                WHERE p.building_id = fs.building_id AND p.floor_no = fs.floor_no
+                  AND p.ingestion_run_id = fs.ingestion_run_id
+                  AND p.sale_source <> '' AND p.sale_source_listing_id <> ''
+                  AND p.rent_source <> '' AND p.rent_source_listing_id <> ''
+            ), '[]'::jsonb) AS pair_lineage
         FROM floor_evidence_snapshots fs
         JOIN ingestion_runs ir ON ir.run_id = fs.ingestion_run_id
         ORDER BY fs.building_id, fs.floor_no, ir.created_at
@@ -2238,6 +2251,7 @@ def _import_run_floor_evidence_cached(run_id: str) -> dict[str, Any] | None:
             return {
                 **run_summary,
                 "floorEvidence": floor_evidence,
+                "floorPairs": read_json_file(resolve_artifact_path(outputs.get("floor_pairs"))) or [],
             }
     detail = _import_run_detail_full_cached(run_id)
     if not detail:
@@ -2248,6 +2262,7 @@ def _import_run_floor_evidence_cached(run_id: str) -> dict[str, Any] | None:
         "batchName": detail["batchName"],
         "createdAt": detail["createdAt"],
         "floorEvidence": detail.get("floorEvidence", []),
+        "floorPairs": detail.get("floorPairs", []),
     }
 
 
@@ -2498,7 +2513,7 @@ def _import_floor_history_for_cached(building_id: str, floor_no: int) -> dict[st
     if not history_rows:
         return {"timeline": [], "summary": None}
     return {
-        "timeline": list(reversed(history_rows)),
+        "timeline": [{key: value for key, value in row.items() if key != "pairLineage"} for row in reversed(history_rows)],
         "summary": _floor_history_summary_from_rows(history_rows),
     }
 
@@ -2596,6 +2611,7 @@ def _import_floor_history_rows_by_key_cached() -> dict[tuple[str, int], tuple[di
         detail = _import_run_floor_evidence_cached(run_summary["runId"])
         if not detail:
             continue
+        lineage = floor_pair_lineage(detail.get("floorPairs", ()))
         for evidence in detail["floorEvidence"]:
             building_id = evidence.get("building_id")
             floor_no = evidence.get("floor_no")
@@ -2603,7 +2619,9 @@ def _import_floor_history_rows_by_key_cached() -> dict[tuple[str, int], tuple[di
                 continue
             key = (str(building_id), int(floor_no))
             rows = history_by_floor.setdefault(key, [])
-            rows.append(_floor_history_entry(detail, evidence, rows[-1] if rows else None))
+            entry = _floor_history_entry(detail, evidence, rows[-1] if rows else None)
+            entry["pairLineage"] = lineage.get(key, ())
+            rows.append(entry)
 
     for rows in history_by_floor.values():
         if rows:
@@ -2628,7 +2646,7 @@ def _floor_history_summary_from_rows(history_rows: list[dict[str, Any]]) -> dict
             else None
         ),
         "avgYieldPct": round(sum(yield_values) / len(yield_values), 2) if yield_values else None,
-        "totalPairCount": sum(item.get("pairCount", 0) for item in history_rows),
+        **summarize_pair_lineage((item.get("pairCount") or 0, item.get("pairLineage", ())) for item in history_rows),
     }
 
 
@@ -2695,7 +2713,7 @@ def floor_watchlist(
                 clamp(
                     latest_yield * 24
                     + max(window_yield_delta or summary.get("yieldDeltaSinceFirst") or 0, 0) * 150
-                    + (summary.get("observedRuns") or 1) * 7
+                    + summary.get("evidenceRuns", 0) * 7
                     + (summary.get("totalPairCount") or latest_pair_count) * 2.5
                     + latest_pair_count * 4,
                     0,
@@ -2791,7 +2809,7 @@ def floor_watchlist(
                 clamp(
                     current_yield * 24
                     + max(yield_delta or 0, 0) * 165
-                    + observed_runs * 6
+                    + summary.get("evidenceRuns", 0) * 6
                     + total_pair_count * 2.4
                     + current_pair_count * 4.5
                     + (7 if status in {"improved", "new"} else 0)
@@ -2874,16 +2892,17 @@ def floor_watchlist(
         latest_yield = latest.get("yieldPct") or 0.0
         yield_delta_since_first = summary.get("yieldDeltaSinceFirst") or 0.0
         observed_runs = summary.get("observedRuns") or 0
+        evidence_runs = summary["evidenceRuns"]
         total_pair_count = summary.get("totalPairCount") or 0
         latest_pair_count = latest.get("pairCount") or 0
         persistence_score = round(
             clamp(
                 latest_yield * 24
                 + max(yield_delta_since_first, 0) * 150
-                + observed_runs * 7
+                + evidence_runs * 7
                 + total_pair_count * 2.5
                 + latest_pair_count * 4
-                + (8 if observed_runs >= 2 and latest_yield >= community.get("yield", 0) else 0),
+                + (8 if evidence_runs >= 2 and latest_yield >= community.get("yield", 0) else 0),
                 0,
                 99,
             )
@@ -3957,7 +3976,7 @@ def db_floor_history_summary_from_snapshot_rows(rows: list[dict[str, Any]]) -> d
         if len(rows) >= 2
         else None,
         "avgYieldPct": round(sum(float(row.get("yield_pct") or 0) for row in rows) / len(rows), 2),
-        "totalPairCount": sum(int(row.get("pair_count") or 0) for row in rows),
+        **summarize_pair_lineage((int(row.get("pair_count") or 0), row.get("pair_lineage", ())) for row in rows),
     }
 
 
@@ -4349,6 +4368,7 @@ def bootstrap_local_database(
     else:
         steps.append({"step": "metrics", "status": "skipped", "reason": "调用方显式关闭 metrics 刷新。"})
 
+    clear_runtime_caches()
     runtime = runtime_data_state()
     return {
         "status": "completed",

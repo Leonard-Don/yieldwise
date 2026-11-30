@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
+from .backstage.evidence import floor_pair_lineage
 from .geo_datum import gcj02_to_wgs84, normalize_coordinate_datum, wgs84_to_gcj02
 from .mock_data import DISTRICTS
 from .provider_adapters import provider_readiness_snapshot
@@ -51,6 +52,12 @@ def _load_psycopg():
 # kept for the process lifetime — FastAPI keeps a single process per worker, so
 # this acts as a long-lived pool without requiring a startup hook.
 _POOL_REGISTRY: dict[str, Any] = {}
+
+
+def close_postgres_pool(*, dsn: str | None = None) -> None:
+    resolved_dsn = dsn or postgres_dsn()
+    if resolved_dsn and (pool := _POOL_REGISTRY.pop(resolved_dsn, None)) is not None:
+        pool.close()
 
 
 # T1 (audited 2026-04-29): all DB access routes through this pool.
@@ -469,14 +476,8 @@ def _upsert_reference_catalog(cur, Jsonb, communities: list[dict[str, Any]], bui
                 %s,
                 %s,
                 %s,
-                CASE
-                    WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                    ELSE NULL
-                END,
-                CASE
-                    WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                    ELSE NULL
-                END,
+                ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                ST_SetSRID(ST_MakePoint(%s, %s), 4326),
                 %s,
                 %s,
                 %s,
@@ -503,10 +504,6 @@ def _upsert_reference_catalog(cur, Jsonb, communities: list[dict[str, Any]], bui
                 Jsonb(sorted({alias for alias in community.get("aliases", []) if alias})),
                 gcj_lng,
                 gcj_lat,
-                gcj_lng,
-                gcj_lat,
-                wgs_lng,
-                wgs_lat,
                 wgs_lng,
                 wgs_lat,
                 float(community.get("source_confidence") or 0.82),
@@ -549,14 +546,8 @@ def _upsert_reference_catalog(cur, Jsonb, communities: list[dict[str, Any]], bui
                 %s,
                 %s,
                 %s,
-                CASE
-                    WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                    ELSE NULL
-                END,
-                CASE
-                    WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                    ELSE NULL
-                END
+                ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                ST_SetSRID(ST_MakePoint(%s, %s), 4326)
             )
             ON CONFLICT (building_id) DO UPDATE
             SET community_id = EXCLUDED.community_id,
@@ -575,10 +566,6 @@ def _upsert_reference_catalog(cur, Jsonb, communities: list[dict[str, Any]], bui
                 building.get("unit_count"),
                 b_gcj_lng,
                 b_gcj_lat,
-                b_gcj_lng,
-                b_gcj_lat,
-                b_wgs_lng,
-                b_wgs_lat,
                 b_wgs_lng,
                 b_wgs_lat,
             ),
@@ -753,7 +740,7 @@ def _upsert_ingestion_run(cur, Jsonb, detail: dict[str, Any]) -> int:
         ),
     )
     row = cur.fetchone()
-    return int(row[0])
+    return int(row["run_id"])
 
 
 def _upsert_geo_asset_run(cur, Jsonb, detail: dict[str, Any]) -> int:
@@ -797,7 +784,7 @@ def _upsert_geo_asset_run(cur, Jsonb, detail: dict[str, Any]) -> int:
         ),
     )
     row = cur.fetchone()
-    return int(row[0])
+    return int(row["run_id"])
 
 
 def _upsert_reference_dictionary_run(cur, Jsonb, manifest: dict[str, Any], manifest_path: Path) -> int:
@@ -841,7 +828,7 @@ def _upsert_reference_dictionary_run(cur, Jsonb, manifest: dict[str, Any], manif
         ),
     )
     row = cur.fetchone()
-    return int(row[0])
+    return int(row["run_id"])
 
 
 def _upsert_raw_listing(cur, Jsonb, run_pk: int, row: dict[str, Any], *, business_type: str) -> None:
@@ -1515,14 +1502,8 @@ def sync_anchor_confirmation_to_postgres(
                     %s,
                     %s,
                     %s,
-                    CASE
-                        WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                        ELSE NULL
-                    END,
-                    CASE
-                        WHEN %s IS NOT NULL AND %s IS NOT NULL THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                        ELSE NULL
-                    END,
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326),
                     %s,
                     %s,
                     %s,
@@ -1549,10 +1530,6 @@ def sync_anchor_confirmation_to_postgres(
                     Jsonb(aliases),
                     anchor_gcj_lng,
                     anchor_gcj_lat,
-                    anchor_gcj_lng,
-                    anchor_gcj_lat,
-                    anchor_wgs_lng,
-                    anchor_wgs_lat,
                     anchor_wgs_lng,
                     anchor_wgs_lat,
                     float(community_row.get("source_confidence") or payload.get("anchorQuality") or 0.95),
@@ -1651,6 +1628,7 @@ def persist_import_run_to_postgres(run_id: str, *, dsn: str | None = None, apply
     review_history = list(detail["reviewHistory"])
     floor_pairs = list(detail["floorPairs"])
     floor_evidence = list(detail["floorEvidence"])
+    lineage = floor_pair_lineage(floor_pairs)
     communities, buildings = _collect_reference_catalog_from_import_detail(detail)
     district_rows = _district_rows_from_catalog(communities)
 
@@ -1675,7 +1653,8 @@ def persist_import_run_to_postgres(run_id: str, *, dsn: str | None = None, apply
             for item in floor_pairs:
                 _upsert_floor_pair(cur, run_pk, item)
             for item in floor_evidence:
-                _upsert_floor_snapshot(cur, Jsonb, run_pk, item)
+                key = (str(item["building_id"]), int(item["floor_no"]))
+                _upsert_floor_snapshot(cur, Jsonb, run_pk, {**item, "pair_lineage": lineage.get(key, [])})
         conn.commit()
 
     return {

@@ -9,6 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .geo_export import build_building_kml
+
 from .persistence import (
     persist_geo_asset_run_to_postgres,
     persist_import_run_to_postgres,
@@ -824,6 +826,24 @@ def export_kml(
     )
     headers = {"Content-Disposition": 'attachment; filename="yieldwise.kml"'}
     return Response(content=content, media_type="application/vnd.google-earth.kml+xml", headers=headers)
+
+
+@app.get("/api/export/buildings.kml")
+def export_building_kml(
+    district: str | None = Query(default="all"),
+    min_yield: float = Query(default=0.0, ge=0),
+    max_budget: float = Query(default=10000.0, gt=0),
+    min_samples: int = Query(default=0, ge=0),
+    geo_run_id: str | None = Query(default=None),
+) -> Response:
+    content = build_building_kml(
+        district=district,
+        min_yield=min_yield,
+        max_budget=max_budget,
+        min_samples=min_samples,
+        geo_run_id=geo_run_id,
+    )
+    return Response(content=content, media_type="application/vnd.google-earth.kml+xml")
 
 
 @app.get("/api/export/floor-watchlist.geojson")

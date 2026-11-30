@@ -252,7 +252,9 @@ def browser_capture_run_summary_from_manifest(manifest: dict[str, Any], manifest
         "pendingAttentionPreview": pending_attention_preview,
         "reviewSummary": review_summary,
         "importRunId": (manifest.get("import_result") or {}).get("run_id"),
+        "databaseSync": manifest.get("database_sync"),
         "metricsRunId": (manifest.get("metrics_result") or {}).get("runId"),
+        "metricsStatus": manifest.get("metrics_status"),
         "outputDir": str(manifest_path.parent),
         "manifestPath": str(manifest_path),
     }
@@ -1493,6 +1495,5 @@ def merge_structured_capture_rows(
         merged_rows.append(normalized_row)
 
     return merged_rows
-
 
 
